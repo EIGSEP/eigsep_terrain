@@ -2,6 +2,7 @@
 import copy
 import os
 import pytest
+import jax
 import numpy as np
 import healpy
 from eigsep_terrain.ray import (ray_trace_basic, healpix_rays, calc_maxiter,
@@ -183,3 +184,131 @@ def test_ray_distance_coarse_to_fine_sky_rays_are_nan():
     r = ray_distance_coarse_to_fine(E, N, U, start, rays,
                                     coarse_delta=1.0, fine_delta=0.2)
     assert np.all(np.isnan(r))
+
+
+def _tracers():
+    out = [ray_trace_basic]
+    try:
+        from eigsep_terrain.ray_numba import ray_trace_basic_numba, nb
+        if nb is not None:
+            out.append(ray_trace_basic_numba)
+    except ImportError:
+        pass
+    from eigsep_terrain.ray_jax import ray_trace_basic_jax
+    return out + [ray_trace_basic_jax]
+
+
+@pytest.mark.parametrize("trace", _tracers())
+def test_ray_trace_basic_looks_up_the_nearest_pixel_centre(trace):
+    """E, N are pixel centres: pixel i covers E[i] +/- dE / 2 (#31)."""
+    E = N = np.arange(16, dtype=np.float32)
+    U = np.zeros((16, 16), dtype=np.float32)
+    U[8, 8] = 5.0
+    x = np.array([7.6, 8.4, 7.4, 8.6], dtype=np.float32)
+    starts = [np.array([xi, 8.0, 10.0], dtype=np.float32) for xi in x]
+    down = np.array([[0.0], [0.0], [-1.0]], dtype=np.float32)
+    r = np.array([trace(E, N, U, s, down, delta_r_m=0.01, max_iter=2000)[0]
+                  for s in starts])
+    np.testing.assert_allclose(r, [5.0, 5.0, 10.0, 10.0], atol=0.02)
+
+
+def _adaptive():
+    from eigsep_terrain.ray import ray_trace_adaptive
+    from eigsep_terrain.ray_jax import ray_trace_adaptive_jax
+    out = [ray_trace_adaptive, ray_trace_adaptive_jax]
+    try:
+        from eigsep_terrain.ray_numba import ray_trace_adaptive_numba, nb
+        if nb is not None:
+            out.append(ray_trace_adaptive_numba)
+    except ImportError:
+        pass
+    return out
+
+
+def _down(n, el_deg, seed=0):
+    rng = np.random.default_rng(seed)
+    az = rng.uniform(0, 2 * np.pi, n)
+    el = np.radians(el_deg)
+    return np.array([np.cos(el) * np.cos(az), np.cos(el) * np.sin(az),
+                     -np.sin(el) * np.ones(n)])
+
+
+@pytest.mark.parametrize("trace", _adaptive())
+def test_ray_trace_adaptive_plane_exact(trace):
+    """A plane is exact under bilinear lookup: the crossing to tol_m, from
+    one origin or from per-ray origins (mirror rays)."""
+    from eigsep_terrain.ray import HIT, ESCAPED, LEFT_DEM
+    E = N = np.arange(-50.0, 50.5, 0.5)
+    a, b = 0.1, -0.05
+    U = a * E[None, :] + b * N[:, None]
+    rays = np.concatenate([_down(20, np.linspace(10, 89, 20)),
+                           [[0.0, -1.0], [0.0, 0.0], [1.0, -0.01]]], axis=1)
+    for o, dt in ((np.array([3.0, -2.0, 4.0]), np.float32),
+                  (np.array([np.linspace(-5, 5, 22), np.zeros(22),
+                             np.full(22, 4.0)]), np.float64)):
+        with jax.enable_x64(dt == np.float64):
+            r, st = trace(E, N, U, o, rays, center_en=(0, 0),
+                          earth_r_m=np.inf, tol_m=1e-3, dtype=dt)
+        o2 = o.reshape(3, -1)
+        exp = ((o2[2] - a * o2[0] - b * o2[1])
+               / (a * rays[0] + b * rays[1] - rays[2]))
+        np.testing.assert_array_equal(st, [HIT] * 20 + [ESCAPED, LEFT_DEM])
+        np.testing.assert_allclose(r[:20], exp[..., :20].ravel(), atol=1e-3)
+        assert np.all(np.isnan(r[20:]))
+
+
+@pytest.mark.parametrize("trace", _adaptive())
+def test_ray_trace_adaptive_per_ray_origins_need_float64(trace):
+    """Origins on the terrain: float32 can start a ray below it."""
+    E = N = np.arange(-50.0, 50.5, 0.5)
+    U = np.zeros((E.size, E.size))
+    o = np.zeros((3, 2))
+    with pytest.raises(ValueError, match='float64'):
+        trace(E, N, U, o, _down(2, 30.0), center_en=(0, 0),
+              dtype=np.float32)
+
+
+@pytest.mark.parametrize("trace", _adaptive())
+def test_ray_trace_adaptive_curvature(trace):
+    """Flat ground under a curved Earth: hit where z = -r_h^2 / 2R, and a
+    ray too shallow for a root escapes."""
+    from eigsep_terrain.ray import HIT, ESCAPED
+    E = N = np.arange(-3000.0, 3001.0, 10.0)
+    U = np.zeros((E.size, E.size))
+    R, H = 1e4, 10.0
+    el = np.array([30.0, 10.0, 5.0, 2.0])
+    rays = _down(4, el)
+    r, st = trace(E, N, U, np.array([0, 0, H]), rays, earth_r_m=R,
+                  tol_m=1e-3, dtype=np.float64)
+    s, c2 = np.sin(np.radians(el[:3])), np.cos(np.radians(el[:3])) ** 2
+    exp = (s - np.sqrt(s ** 2 - 2 * H * c2 / R)) * R / c2
+    np.testing.assert_array_equal(st, [HIT, HIT, HIT, ESCAPED])
+    np.testing.assert_allclose(r[:3], exp, atol=1e-3)
+
+
+@pytest.mark.parametrize("trace", _adaptive())
+def test_ray_trace_adaptive_rotation(trace):
+    """Turn terrain, origin and rays by one angle about the origin: the
+    distances do not change (to 1e-3) and neither do the statuses."""
+    def hills(x, y):
+        return (8 * np.exp(-((x - 30) ** 2 + (y - 10) ** 2) / 800)
+                + 5 * np.sin(x / 23) * np.cos(y / 31) + 0.03 * x)
+
+    E = N = np.arange(-150.0, 150.25, 0.5)
+    o = np.array([2.0, -3.0, 12.0])
+    # every outcome falls inside the disk the turned grids share
+    el = np.concatenate([np.linspace(-80, -15, 150), np.linspace(10, 80, 150)])
+    rays = _down(300, el, seed=1)
+    out = []
+    for ang in (0.0, 0.7, np.pi / 2):
+        c, s = np.cos(ang), np.sin(ang)
+        x, y = np.meshgrid(E - o[0], N - o[1])  # rotated frame, about o
+        U = hills(o[0] + c * x + s * y, o[1] - s * x + c * y)
+        rot = np.array([c * rays[0] - s * rays[1],
+                        s * rays[0] + c * rays[1], rays[2]])
+        out.append(trace(E, N, U, o, rot, earth_r_m=6371e3, tol_m=1e-4,
+                         u_max=20.0, dtype=np.float64))
+    for r, st in out[1:]:
+        np.testing.assert_array_equal(st, out[0][1])
+        np.testing.assert_allclose(r, out[0][0], rtol=1e-3)
+    assert np.sum(np.isfinite(out[0][0])) > 100
