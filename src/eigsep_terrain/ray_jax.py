@@ -2,6 +2,8 @@ import jax
 import jax.numpy as jnp
 from jax import lax
 
+from .ray import adaptive_setup, bilinear, R_earth, HIT, ESCAPED, LEFT_DEM
+
 dtype_r = jnp.float32
 dtype_i = jnp.int32
 
@@ -100,3 +102,50 @@ ray_distance_coarse_to_fine_jit = jax.jit(
     ray_distance_coarse_to_fine,
     static_argnames=("delta_steps", "max_iters"),
 )
+
+
+def ray_trace_adaptive_jax(E, N, U, start_point, rays, center_en=None,
+                           r_start=0.05, earth_r_m=R_earth, min_step_m=0.5,
+                           tol_m=0.05, u_max=None, dtype=dtype_r):
+    '''ray_trace_adaptive (ray.py) as lax.while_loops over all rays: the
+    march, then the bisection of the crossings.'''
+    E, N, U, o, rays, s0, s_max, ce, hr, u_max = adaptive_setup(
+        E, N, U, start_point, rays, center_en, r_start, earth_r_m, u_max,
+        dtype, xp=jnp)
+    min_step = jnp.asarray(min_step_m, dtype=dtype)
+
+    def probe(s):
+        x, y, z = o + s * rays
+        dx, dy = x - ce[0], y - ce[1]
+        lift = z + hr * (dx * dx + dy * dy)
+        rate = rays[2] + 2 * hr * (dx * rays[0] + dy * rays[1])
+        return lift - bilinear(E, N, U, x, y, xp=jnp), lift - u_max, rate
+
+    def march(state):
+        s, prev, status, live = state
+        h, lift, rate = probe(s)
+        hit = live & (h < 0)
+        esc = live & ~hit & (lift > 0) & (rate >= 0)
+        move = live & ~hit & ~esc
+        s_new = jnp.where(move, s + jnp.maximum(min_step, h / 4), s)
+        gone = move & (s_new >= s_max)
+        status = jnp.where(hit, HIT, status)
+        status = jnp.where(esc | (gone & (lift > 0)), ESCAPED, status)
+        return s_new, jnp.where(move, s, prev), status, move & ~gone
+
+    status0 = jnp.full(rays.shape[1], LEFT_DEM, dtype=jnp.int8)
+    s, lo, status, _ = lax.while_loop(
+        lambda st: jnp.any(st[3]), march, (s0, s0, status0, s0 < s_max))
+
+    def bisect(state):
+        lo, hi, act = state
+        mid = (lo + hi) / 2
+        up = probe(mid)[0] >= 0
+        lo = jnp.where(act & up, mid, lo)
+        hi = jnp.where(act & ~up, mid, hi)
+        return lo, hi, act & (hi - lo > tol_m)
+
+    is_hit = status == HIT
+    lo, hi, _ = lax.while_loop(lambda st: jnp.any(st[2]), bisect,
+                               (lo, s, is_hit & (s - lo > tol_m)))
+    return jnp.where(is_hit, (lo + hi) / 2, jnp.nan), status

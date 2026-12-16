@@ -1,7 +1,8 @@
 # ray_numba.py (or inside ray.py guarded by try/except ImportError)
 
 import numpy as np
-from .ray import calc_maxiter
+from .ray import (calc_maxiter, adaptive_setup, R_earth, HIT, ESCAPED,
+                  LEFT_DEM)
 
 dtype_r = np.float32
 
@@ -89,6 +90,68 @@ if nb is not None:
                 out[j] = np.nan
 
         return out
+
+    @nb.njit(cache=True, inline='always')
+    def _probe(E, N, U, o, rays, j, s, ce, hr, u_max):
+        x = o[0, j] + s * rays[0, j]
+        y = o[1, j] + s * rays[1, j]
+        dx, dy = x - ce[0], y - ce[1]
+        lift = o[2, j] + s * rays[2, j] + hr * (dx * dx + dy * dy)
+        fx = (x - E[0]) / (E[1] - E[0])
+        fy = (y - N[0]) / (N[1] - N[0])
+        i = min(max(int(np.floor(fx)), 0), E.shape[0] - 2)
+        k = min(max(int(np.floor(fy)), 0), N.shape[0] - 2)
+        fx, fy = fx - i, fy - k
+        u = ((1 - fx) * ((1 - fy) * U[k, i] + fy * U[k + 1, i])
+             + fx * ((1 - fy) * U[k, i + 1] + fy * U[k + 1, i + 1]))
+        rate = rays[2, j] + 2 * hr * (dx * rays[0, j] + dy * rays[1, j])
+        return lift - u, lift - u_max, rate
+
+    @nb.njit(cache=True, parallel=True)
+    def _ray_trace_adaptive_numba(E, N, U, o, rays, s0, s_max, ce, hr,
+                                  u_max, min_step, tol, r, status):
+        for j in nb.prange(rays.shape[1]):
+            s = s0[j]
+            prev = s
+            while s < s_max[j]:
+                h, lift, rate = _probe(E, N, U, o, rays, j, s, ce, hr,
+                                       u_max)
+                if h < 0:
+                    status[j] = HIT
+                    while s - prev > tol:
+                        mid = (prev + s) / 2
+                        if _probe(E, N, U, o, rays, j, mid, ce, hr,
+                                  u_max)[0] >= 0:
+                            prev = mid
+                        else:
+                            s = mid
+                    r[j] = (prev + s) / 2
+                    break
+                if lift > 0 and (rate >= 0 or s + max(min_step, h / 4)
+                                 >= s_max[j]):
+                    status[j] = ESCAPED
+                    break
+                prev = s
+                s = s + max(min_step, h / 4)
+
+
+def ray_trace_adaptive_numba(E, N, U, start_point, rays, center_en=None,
+                             r_start=0.05, earth_r_m=R_earth,
+                             min_step_m=0.5, tol_m=0.05, u_max=None,
+                             dtype=dtype_r):
+    '''ray_trace_adaptive (ray.py) with a parallel Numba kernel.'''
+    if nb is None:
+        raise ImportError("numba not installed")
+    E, N, U, o, rays, s0, s_max, ce, hr, u_max = adaptive_setup(
+        E, N, U, start_point, rays, center_en, r_start, earth_r_m, u_max,
+        dtype)
+    r = np.full(rays.shape[1], np.nan, dtype=dtype)
+    status = np.full(rays.shape[1], LEFT_DEM, dtype=np.int8)
+    _ray_trace_adaptive_numba(
+        E, N, np.ascontiguousarray(U), np.ascontiguousarray(o),
+        np.ascontiguousarray(rays), np.ascontiguousarray(s0), s_max, ce,
+        hr, u_max, dtype(min_step_m), dtype(tol_m), r, status)
+    return r, status
 
 
 def ray_trace_basic_numba(E, N, U, start_point, rays, delta_r_m=1.0,
