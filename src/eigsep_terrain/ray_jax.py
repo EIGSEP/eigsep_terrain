@@ -45,8 +45,9 @@ def ray_trace_basic_jax(E, N, U, start_point, rays, delta_r_m=1.0,
         live = active & in_bounds
         oob = active & (~in_bounds)
 
-        e_px = jnp.floor((px - E0) * inv_dE).astype(dtype_i)
-        n_px = jnp.floor((py - N0) * inv_dN).astype(dtype_i)
+        # E, N are pixel centres: round to the nearest one
+        e_px = jnp.floor((px - E0) * inv_dE + 0.5).astype(dtype_i)
+        n_px = jnp.floor((py - N0) * inv_dN + 0.5).astype(dtype_i)
         e_px_c = jnp.clip(e_px, 0, Ne - 1)
         n_px_c = jnp.clip(n_px, 0, Nn - 1)
         u_m = U[n_px_c, e_px_c]

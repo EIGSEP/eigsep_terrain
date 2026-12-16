@@ -60,8 +60,9 @@ if nb is not None:
                     hit_or_oob = True
                     break
 
-                e_px = int(np.floor((px - E0) * inv_dE))
-                n_px = int(np.floor((py - N0) * inv_dN))
+                # E, N are pixel centres: round to the nearest one
+                e_px = int(np.floor((px - E0) * inv_dE + 0.5))
+                n_px = int(np.floor((py - N0) * inv_dN + 0.5))
 
                 # safety clamp (should already be in bounds)
                 if e_px < 0:

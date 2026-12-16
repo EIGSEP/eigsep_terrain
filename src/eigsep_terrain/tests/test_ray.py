@@ -183,3 +183,29 @@ def test_ray_distance_coarse_to_fine_sky_rays_are_nan():
     r = ray_distance_coarse_to_fine(E, N, U, start, rays,
                                     coarse_delta=1.0, fine_delta=0.2)
     assert np.all(np.isnan(r))
+
+
+def _tracers():
+    out = [ray_trace_basic]
+    try:
+        from eigsep_terrain.ray_numba import ray_trace_basic_numba, nb
+        if nb is not None:
+            out.append(ray_trace_basic_numba)
+    except ImportError:
+        pass
+    from eigsep_terrain.ray_jax import ray_trace_basic_jax
+    return out + [ray_trace_basic_jax]
+
+
+@pytest.mark.parametrize("trace", _tracers())
+def test_ray_trace_basic_looks_up_the_nearest_pixel_centre(trace):
+    """E, N are pixel centres: pixel i covers E[i] +/- dE / 2 (#31)."""
+    E = N = np.arange(16, dtype=np.float32)
+    U = np.zeros((16, 16), dtype=np.float32)
+    U[8, 8] = 5.0
+    x = np.array([7.6, 8.4, 7.4, 8.6], dtype=np.float32)
+    starts = [np.array([xi, 8.0, 10.0], dtype=np.float32) for xi in x]
+    down = np.array([[0.0], [0.0], [-1.0]], dtype=np.float32)
+    r = np.array([trace(E, N, U, s, down, delta_r_m=0.01, max_iter=2000)[0]
+                  for s in starts])
+    np.testing.assert_allclose(r, [5.0, 5.0, 10.0, 10.0], atol=0.02)

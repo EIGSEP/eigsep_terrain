@@ -50,8 +50,11 @@ def ray_trace_basic(E, N, U, start_point, rays, delta_r_m=1,
     inds = np.flatnonzero(active)
     points_m = start_point[:, None] + r[None, inds] * rays[:, inds]
     for i in range(2, max_iter):
-        e_px = np.floor((points_m[0] - E[0]) * inv_dE).astype(dtype_i).clip(0, Ne - 1)
-        n_px = np.floor((points_m[1] - N[0]) * inv_dN).astype(dtype_i).clip(0, Nn - 1)
+        # E, N are pixel centres: round to the nearest one
+        e_px = np.floor((points_m[0] - E[0]) * inv_dE + 0.5)
+        e_px = e_px.astype(dtype_i).clip(0, Ne - 1)
+        n_px = np.floor((points_m[1] - N[0]) * inv_dN + 0.5)
+        n_px = n_px.astype(dtype_i).clip(0, Nn - 1)
         u_m = U[n_px, e_px]
         # prune to points that are above ground
         active = (points_m[2] > u_m)
