@@ -131,8 +131,14 @@ def adaptive_setup(E, N, U, start_point, rays, center_en=None,
         if center_en is None:
             center_en = o[:2]
         o = o[:, None]
-    elif center_en is None and np.isfinite(earth_r_m):
-        raise ValueError('center_en is needed with per-ray origins')
+    else:
+        if center_en is None and np.isfinite(earth_r_m):
+            raise ValueError('center_en is needed with per-ray origins')
+        if o.dtype != np.float64:
+            # origins on the terrain: in float32 the first step can land
+            # on either side of the surface (e.g. mirror rays)
+            raise ValueError('per-ray origins need float64 (for JAX, '
+                             'enable jax_enable_x64)')
     o = xp.broadcast_to(o, rays.shape)
     ce = xp.asarray(center_en[:2] if center_en is not None else (0, 0),
                     dtype=dtype)
@@ -149,7 +155,7 @@ def adaptive_setup(E, N, U, start_point, rays, center_en=None,
 
 def ray_trace_adaptive(E, N, U, start_point, rays, center_en=None,
                        r_start=0.05, earth_r_m=R_earth, min_step_m=0.5,
-                       tol_m=0.05, u_max=None, dtype=dtype_r):
+                       tol_m=0.05, u_max=None, dtype=np.float64):
     '''First terrain hit along rays, with a status per ray.
 
     Marches on the bilinear DEM, lowered by the Earth's curvature
@@ -157,10 +163,10 @@ def ray_trace_adaptive(E, N, U, start_point, rays, center_en=None,
     np.inf for none), in steps max(min_step_m, height above terrain / 4),
     then bisects the crossing to tol_m. start_point is (3,) or one origin
     per ray (3, Nr), e.g. mirror rays leaving the terrain; per-ray origins
-    need center_en, the point the DEM heights are measured about. Rays
-    start r_start [m] from their origin; for origins on the terrain use
-    dtype=np.float64, as in float32 that first step can land on either
-    side of the surface.
+    need center_en, the point the DEM heights are measured about, and
+    float64: from an origin on the terrain, a float32 first step (r_start
+    [m]) can land on either side of the surface. A float32 DEM is not
+    copied.
 
     A ray ESCAPED once it is above u_max (default the highest terrain),
     lowered by the curvature, and rising relative to it: the clearance is

@@ -2,6 +2,7 @@
 import copy
 import os
 import pytest
+import jax
 import numpy as np
 import healpy
 from eigsep_terrain.ray import (ray_trace_basic, healpix_rays, calc_maxiter,
@@ -242,17 +243,29 @@ def test_ray_trace_adaptive_plane_exact(trace):
     U = a * E[None, :] + b * N[:, None]
     rays = np.concatenate([_down(20, np.linspace(10, 89, 20)),
                            [[0.0, -1.0], [0.0, 0.0], [1.0, -0.01]]], axis=1)
-    for o in (np.array([3.0, -2.0, 4.0]),
-              np.array([np.linspace(-5, 5, 22), np.zeros(22),
-                        np.full(22, 4.0)])):
-        r, st = trace(E, N, U, o, rays, center_en=(0, 0), earth_r_m=np.inf,
-                      tol_m=1e-3, dtype=np.float32)
+    for o, dt in ((np.array([3.0, -2.0, 4.0]), np.float32),
+                  (np.array([np.linspace(-5, 5, 22), np.zeros(22),
+                             np.full(22, 4.0)]), np.float64)):
+        with jax.enable_x64(dt == np.float64):
+            r, st = trace(E, N, U, o, rays, center_en=(0, 0),
+                          earth_r_m=np.inf, tol_m=1e-3, dtype=dt)
         o2 = o.reshape(3, -1)
         exp = ((o2[2] - a * o2[0] - b * o2[1])
                / (a * rays[0] + b * rays[1] - rays[2]))
         np.testing.assert_array_equal(st, [HIT] * 20 + [ESCAPED, LEFT_DEM])
         np.testing.assert_allclose(r[:20], exp[..., :20].ravel(), atol=1e-3)
         assert np.all(np.isnan(r[20:]))
+
+
+@pytest.mark.parametrize("trace", _adaptive())
+def test_ray_trace_adaptive_per_ray_origins_need_float64(trace):
+    """Origins on the terrain: float32 can start a ray below it."""
+    E = N = np.arange(-50.0, 50.5, 0.5)
+    U = np.zeros((E.size, E.size))
+    o = np.zeros((3, 2))
+    with pytest.raises(ValueError, match='float64'):
+        trace(E, N, U, o, _down(2, 30.0), center_en=(0, 0),
+              dtype=np.float32)
 
 
 @pytest.mark.parametrize("trace", _adaptive())

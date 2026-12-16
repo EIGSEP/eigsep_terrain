@@ -106,9 +106,12 @@ ray_distance_coarse_to_fine_jit = jax.jit(
 
 def ray_trace_adaptive_jax(E, N, U, start_point, rays, center_en=None,
                            r_start=0.05, earth_r_m=R_earth, min_step_m=0.5,
-                           tol_m=0.05, u_max=None, dtype=dtype_r):
+                           tol_m=0.05, u_max=None, dtype=None):
     '''ray_trace_adaptive (ray.py) as lax.while_loops over all rays: the
-    march, then the bisection of the crossings.'''
+    march, then the bisection of the crossings. dtype defaults to float64
+    if jax_enable_x64 is set, else float32 (per-ray origins then raise).'''
+    if dtype is None:
+        dtype = jnp.float64 if jax.config.jax_enable_x64 else jnp.float32
     E, N, U, o, rays, s0, s_max, ce, hr, u_max = adaptive_setup(
         E, N, U, start_point, rays, center_en, r_start, earth_r_m, u_max,
         dtype, xp=jnp)

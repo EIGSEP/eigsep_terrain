@@ -138,7 +138,7 @@ if nb is not None:
 def ray_trace_adaptive_numba(E, N, U, start_point, rays, center_en=None,
                              r_start=0.05, earth_r_m=R_earth,
                              min_step_m=0.5, tol_m=0.05, u_max=None,
-                             dtype=dtype_r):
+                             dtype=np.float64):
     '''ray_trace_adaptive (ray.py) with a parallel Numba kernel.'''
     if nb is None:
         raise ImportError("numba not installed")
